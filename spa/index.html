@@ -196,8 +196,8 @@
       <option value="Medium" selected>Medium</option>
       <option value="Low">Low</option>
     </select>
-    <button id="btn-add" onclick="addTask()">+ Add Record</button>
-    <button id="btn-ping" class="secondary" onclick="sendPostMessage()">Ping postMessage</button>
+    <button id="btn-add" type="button">+ Add Record</button>
+    <button id="btn-ping" type="button" class="secondary">Ping postMessage</button>
   </div>
 
   <div id="task-list" class="task-list"></div>
@@ -207,55 +207,90 @@
     <span id="origin-label"></span>
   </div>
 
-  <script>
+  <script type="module">
+    import { vba } from './access-webview.js';
+
     document.getElementById('origin-label').textContent = 'Origin: ' + window.location.origin;
 
-    window.chrome.webview.addEventListener('message', (ev) => {
-      document.getElementById('rpc-status').textContent = 'Received from Access VBA: ' + ev.data;
+    // Dev-mode mock fallback when opened directly in Chrome/Edge outside Access
+    if (!vba.isAccess) {
+      let mockTasks = [
+        { id: 1, title: 'Previewing SPA in browser dev mode', category: 'UI/UX', priority: 'Medium', done: false },
+        { id: 2, title: 'vba.mock() intercepts async & sync RPC calls', category: 'Architecture', priority: 'High', done: true },
+      ];
+      vba.mock({
+        GetHostInfoJson: () => ({ host: 'Browser Dev Mock', version: '0.0', arch: 'web' }),
+        GetTasksJson: () => mockTasks,
+        AddTask: (title, category, priority) => {
+          if (!String(title || '').trim()) return { ok: false, error: 'Task title is required' };
+          mockTasks = [...mockTasks, { id: mockTasks.length + 1, title, category, priority, done: false }];
+          return mockTasks;
+        },
+        ToggleTask: (id) => {
+          mockTasks = mockTasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+          return mockTasks;
+        },
+        $onPost: (payload) => {
+          vba.emit('Mock echo: ' + JSON.stringify(payload));
+        },
+      });
+    }
+
+    vba.onMessage((data) => {
+      const text = typeof data === 'string' ? data : JSON.stringify(data);
+      document.getElementById('rpc-status').textContent = 'Received from Access VBA: ' + text;
     });
 
     function renderTasks(tasks, elapsedMs) {
       const list = document.getElementById('task-list');
-      list.innerHTML = '';
       let doneCount = 0;
-      tasks.forEach(t => {
+      const rows = tasks.map((t) => {
         if (t.done) doneCount++;
         const row = document.createElement('div');
         row.className = 'task-row' + (t.done ? ' done' : '');
-        row.onclick = () => toggleTask(t.id);
-        row.innerHTML = `
-          <div class="task-left">
-            <div class="check">${t.done ? '✓' : ''}</div>
-            <div class="task-title">${escapeHtml(t.title)}</div>
-          </div>
-          <div class="pills">
-            <span class="pill">${escapeHtml(t.category)}</span>
-            <span class="pill ${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-          </div>
-        `;
-        list.appendChild(row);
+        row.addEventListener('click', () => toggleTask(t.id));
+
+        const left = document.createElement('div');
+        left.className = 'task-left';
+        const check = document.createElement('div');
+        check.className = 'check';
+        check.textContent = t.done ? '\u2713' : '';
+        const title = document.createElement('div');
+        title.className = 'task-title';
+        title.textContent = t.title;
+        left.append(check, title);
+
+        const pills = document.createElement('div');
+        pills.className = 'pills';
+        const catPill = document.createElement('span');
+        catPill.className = 'pill';
+        catPill.textContent = t.category;
+        const prioPill = document.createElement('span');
+        prioPill.className = 'pill ' + t.priority;
+        prioPill.textContent = t.priority;
+        pills.append(catPill, prioPill);
+
+        row.append(left, pills);
+        return row;
       });
+      list.replaceChildren(...rows);
       document.getElementById('stat-total').textContent = tasks.length;
       document.getElementById('stat-done').textContent = doneCount;
       document.getElementById('stat-ms').textContent = elapsedMs.toFixed(1) + ' ms';
     }
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
-
     async function initApp() {
       try {
-        const vba = window.chrome.webview.hostObjects.vba;
-        const infoJson = await vba.GetHostInfoJson();
-        const info = JSON.parse(infoJson);
+        const info = await vba.GetHostInfoJson();
         document.getElementById('host-badge').textContent = `${info.host} ${info.version} (${info.arch})`;
 
         const t0 = performance.now();
-        const tasksJson = await vba.GetTasksJson();
+        const tasks = await vba.GetTasksJson();
         const ms = performance.now() - t0;
-        renderTasks(JSON.parse(tasksJson), ms);
-        document.getElementById('rpc-status').textContent = 'Connected via chrome.webview.hostObjects.vba';
+        renderTasks(tasks, ms);
+        document.getElementById('rpc-status').textContent = vba.isAccess
+          ? 'Connected via window.vba (auto-injected AccessWebview bridge)'
+          : 'Browser dev mode (vba.mock active)';
       } catch (err) {
         document.getElementById('host-badge').textContent = 'Bridge Error';
         document.getElementById('rpc-status').textContent = String(err);
@@ -267,23 +302,34 @@
       const catEl = document.getElementById('new-cat');
       const prioEl = document.getElementById('new-prio');
       if (!titleEl.value.trim()) return;
-      const t0 = performance.now();
-      const resJson = await window.chrome.webview.hostObjects.vba.AddTask(titleEl.value, catEl.value, prioEl.value);
-      const ms = performance.now() - t0;
-      titleEl.value = '';
-      renderTasks(JSON.parse(resJson), ms);
+      try {
+        const t0 = performance.now();
+        const tasks = await vba.AddTask(titleEl.value, catEl.value, prioEl.value);
+        const ms = performance.now() - t0;
+        titleEl.value = '';
+        renderTasks(tasks, ms);
+      } catch (err) {
+        document.getElementById('rpc-status').textContent = 'Error: ' + err.message;
+      }
     }
 
     async function toggleTask(id) {
-      const t0 = performance.now();
-      const resJson = await window.chrome.webview.hostObjects.vba.ToggleTask(id);
-      const ms = performance.now() - t0;
-      renderTasks(JSON.parse(resJson), ms);
+      try {
+        const t0 = performance.now();
+        const tasks = await vba.ToggleTask(id);
+        const ms = performance.now() - t0;
+        renderTasks(tasks, ms);
+      } catch (err) {
+        document.getElementById('rpc-status').textContent = 'Error: ' + err.message;
+      }
     }
 
     function sendPostMessage() {
-      window.chrome.webview.postMessage(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      vba.post({ type: 'ping', ts: Date.now() });
     }
+
+    document.getElementById('btn-add').addEventListener('click', addTask);
+    document.getElementById('btn-ping').addEventListener('click', sendPostMessage);
 
     initApp();
   </script>

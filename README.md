@@ -34,7 +34,8 @@ It requires **zero COM/ActiveX registration**, **zero VBA Tools -> References** 
 | File / Folder | Purpose |
 |---|---|
 | [`./AccessWebview.accdb`](./AccessWebview.accdb) | Reference host database (compiled & verified in 32-bit `MSACCESS.EXE` `16.0.20430.20180`; compatible with 64-bit Access) |
-| [`./spa/index.html`](./spa/index.html) | Sample dark-mode SPA mounted at `https://appassets.access.local/index.html` demonstrating `hostObjects.vba` DAO CRUD + bidirectional `postMessage` |
+| [`./spa/index.html`](./spa/index.html) | Sample dark-mode SPA mounted at `https://appassets.access.local/index.html` demonstrating the simplified `window.vba` DAO bridge + `vba.post` / `vba.onMessage` + browser dev-mode mocking |
+| [`./spa/access-webview.js`](./spa/access-webview.js) | Optional zero-dependency ES module wrapper (`import { vba, createVbaBridge, VbaBridgeError }`) that reuses the auto-injected `window.vba` in Access and provides `vba.mock(...)` in regular browsers |
 | [`./src/`](./src) | Exported 7-bit ASCII VBA source for all 17 modules, classes, and Access forms (managed via XLIDE) |
 | [`./AccessWebview-Live-Verified.png`](./AccessWebview-Live-Verified.png) | Live screenshot of `frmWv2Demo` running in 32-bit Microsoft Access |
 | [`./README.md`](./README.md) / [`./README.html`](./README.html) | Developer documentation (Markdown & standalone HTML) |
@@ -133,15 +134,22 @@ Private Sub Form_Unload(Cancel As Integer)
 End Sub
 ```
 
-Inside your JavaScript (`spa/index.html`):
+Inside your JavaScript (`spa/index.html`) — `AccessWebview` automatically injects `window.vba` before any page script runs (or import `{ vba }` from `./access-webview.js` for ES module autocomplete + browser dev-mode mocks):
 
 ```javascript
-// Asynchronous call (non-blocking Promise — preferred for UI responsiveness)
-const tasksJson = await window.chrome.webview.hostObjects.vba.GetTasksJson();
-const tasks = JSON.parse(tasksJson);
+// Asynchronous call (auto-parses JSON responses & throws VbaBridgeError on {"error":...})
+const tasks = await vba.GetTasksJson();
+const updated = await vba.AddTask("Audit Q4", "Finance", "High");
 
-// Synchronous call (blocks JS until VBA returns)
-const hostJson = window.chrome.webview.hostObjects.sync.vba.GetHostInfoJson();
+// Synchronous call (auto-parsed)
+const host = vba.sync.GetHostInfoJson();
+
+// Raw unparsed string access (skips JSON.parse & error throwing)
+const rawTasks = await vba.raw.GetTasksJson();
+
+// Bidirectional postMessage helpers
+vba.post({ type: "ping", ts: Date.now() });
+const off = vba.onMessage((msg) => console.log("From Access:", msg));
 ```
 
 ### Recipe 2: Self-Contained Inline HTML (`View_NavigateToString` — Zero External Files)
@@ -370,6 +378,9 @@ Hosting WebView2 reliably in Access requires solving **two distinct Access windo
 | | `View_Reload()` / `View_Stop()` | Reloads current page or cancels in-progress navigation. |
 | | `View_GoBack()` / `View_GoForward()` | Navigates session history (`View_GetCanGoBack` / `View_GetCanGoForward` check availability). |
 | | `View_GetSource()` / `View_GetDocumentTitle()` | Returns current URL or `<title>` string. |
+| **Script Injection & CDP** | `View_AddScriptToExecuteOnDocumentCreated(js)` / `AddScriptSync(js)` | Registers a JS snippet that runs automatically on every document created before page scripts execute (`ICoreWebView2` vtable 27; `View_RemoveScriptToExecuteOnDocumentCreated` removes by `scriptId`, vtable 28). |
+| | `View_InstallJsBridge([hostObjectName="vba"])` | Auto-injects the simplified `window.<hostObjectName>` Proxy bridge (`clsWv2Host.InitSpaOnHwnd` calls this automatically). |
+| | `View_CallDevToolsProtocolMethod(method, [paramsJson="{}"])` / `CallCdpSync(method, [paramsJson], [timeoutSec])` | Invokes any Chrome DevTools Protocol (CDP) command directly (`ICoreWebView2` vtable 36), returning the raw CDP JSON response (`LastCdpOk` / `LastCdpError`). |
 | **Settings & DevTools** | `Settings_PutAreDevToolsEnabled(v As Boolean) As Long` | Enables or disables F12 / programmatic DevTools. |
 | | `View_OpenDevToolsWindow() As Long` | Opens the Chromium DevTools inspector window (`ICoreWebView2` vtable 51). |
 | | `Settings_PutAreDefaultContextMenusEnabled(v As Boolean) As Long` | Enables or suppresses the right-click browser context menu (set `False` for locked-down production Access apps). |
@@ -386,23 +397,57 @@ Hosting WebView2 reliably in Access requires solving **two distinct Access windo
 
 `AccessWebview` supports three complementary communication channels between JavaScript and Access VBA:
 
-### Pattern A: Direct Host Object RPC (`AddHostObjectToScript`) — *Recommended for SPA CRUD*
+### Pattern A: Simplified JS Bridge (`window.vba` / `spa/access-webview.js`) — *Recommended for SPA CRUD*
 
-Register any VBA class instance **before** calling `View_Navigate` / `View_NavigateToString`:
+Register any VBA class instance **before** calling `View_Navigate` / `View_NavigateToString`. `clsWv2Host.InitSpaOnHwnd` automatically calls `m_pane.View_InstallJsBridge hostObjectName` (using `ICoreWebView2::AddScriptToExecuteOnDocumentCreated`), injecting a `Proxy`-based `window.<hostObjectName>` client before any page script runs:
 
 ```vba
 Set m_bridge = New clsWv2AccessBridge
 m_pane.View_AddHostObjectToScript "vba", m_bridge
+m_pane.View_InstallJsBridge "vba"   ' Called automatically by InitSpa!
 ```
 
-JavaScript can invoke any `Public Function`, `Public Sub`, or `Public Property` on `clsWv2AccessBridge`:
+JavaScript can invoke any `Public Function`, `Public Sub`, or `Public Property` on `clsWv2AccessBridge` without `window.chrome.webview.hostObjects` boilerplate or manual `JSON.parse`:
 
 ```javascript
-// 1. Async Proxy (Recommended — returns a Promise without freezing UI animations)
-const updatedJson = await window.chrome.webview.hostObjects.vba.AddTask("Audit Q4", "Finance", "High");
+// 1. Async Proxy (auto-parses JSON & throws VbaBridgeError on {"error":"..."} / {"ok":false,"error":"..."})
+const tasks = await vba.AddTask("Audit Q4", "Finance", "High");
 
-// 2. Sync Proxy (Blocks JS until VBA returns; avoid calling EvalSync back into the same pane!)
-const pong = window.chrome.webview.hostObjects.sync.vba.Ping("Hello");
+// 2. Sync Proxy (blocks JS until VBA returns; avoid calling EvalSync back into the same pane!)
+const host = vba.sync.GetHostInfoJson();
+
+// 3. Raw Proxy (skips JSON.parse and error-envelope throwing)
+const rawJson = await vba.raw.GetTasksJson();
+const rawSync = vba.sync.raw.GetHostInfoJson();
+
+// 4. Bidirectional postMessage helpers
+vba.post({ cmd: "openReport", name: "rptInvoice" });
+const unsubscribe = vba.onMessage((msg) => console.log("From Access:", msg));
+const offSaved = vba.on("recordSaved", (msg) => console.log("Saved:", msg));
+
+// 5. Browser dev-mode fallback (import { vba } from './access-webview.js')
+if (!vba.isAccess) {
+  vba.mock({ GetHostInfoJson: () => ({ host: "Browser Dev Mock", version: "0.0", arch: "web" }) });
+}
+```
+
+*(Raw `window.chrome.webview.hostObjects.vba.*` and `window.chrome.webview.hostObjects.sync.vba.*` remain available underneath for backward compatibility.)*
+
+### Pattern D: Chrome DevTools Protocol (CDP) (`CallCdpSync` / `View_CallDevToolsProtocolMethod`)
+
+`Wv2Pane` exposes `ICoreWebView2::CallDevToolsProtocolMethod` (vtable 36) directly to VBA for low-level Chromium automation (browser version inspection, PDF export, screenshots, emulation, performance metrics):
+
+```vba
+' Synchronous CDP call (returns raw CDP JSON response; sets LastCdpOk / LastCdpError)
+Dim versionJson As String
+versionJson = p.CallCdpSync("Browser.getVersion", "{}")
+If p.LastCdpOk Then
+    Debug.Print versionJson
+End If
+
+' Asynchronous CDP call (raises DevToolsProtocolResult event on Wv2Pane)
+Dim cbId As Long
+cbId = p.View_CallDevToolsProtocolMethod("Page.captureScreenshot", "{""format"":""png""}")
 ```
 
 > **DAO Performance Best Practice in Split Access Databases:**  
@@ -600,6 +645,9 @@ Open `AccessWebview.accdb`, press **Ctrl+G**, and run the four verification stag
 
 ? VerifyStep4_ResizeSurvival()
 ' PASS | Init="960x592" -> Shrink="720x432" -> Grow="1120x708" -> Max="1534x752" -> Restore="1120x708"
+
+? VerifyStep5_JsBridgeAndCdp()
+' PASS | Bridge=window.vba | SyncHost="Microsoft Access" | ErrThrow="VbaBridgeError:Task title is required" | CDP.Browser=Edg/...
 ```
 
 ### Operational Rules & Troubleshooting

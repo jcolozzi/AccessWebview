@@ -100,6 +100,8 @@ Public Function InitSpaOnHwnd( _
         m_pane.View_AddHostObjectToScript hostObjectName, m_bridge
     End If
 
+    m_pane.View_InstallJsBridge hostObjectName
+
     m_pane.Ctrl_PutBounds initialBounds
     m_pane.Ctrl_PutIsVisible True
 

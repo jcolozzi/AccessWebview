@@ -465,3 +465,88 @@ Public Function VerifyStep4_ResizeSurvival() As String
 ErrHandler:
     VerifyStep4_ResizeSurvival = "ERROR " & Err.Number & ": " & Err.Description
 End Function
+
+Public Function VerifyStep5_JsBridgeAndCdp() As String
+    Dim stage As String
+    On Error GoTo ErrHandler
+
+    stage = "1-OpenForm"
+    DoCmd.OpenForm "frmWv2Demo", acNormal
+    Dim frm As Form_frmWv2Demo
+    Set frm = Forms("frmWv2Demo")
+
+    Dim p As Wv2Pane
+    Set p = frm.ActivePane
+    If p Is Nothing Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: ActivePane is Nothing"
+        Exit Function
+    End If
+
+    stage = "2-WaitForSpa"
+    If p.WaitFor(".task-row", 10) Is Nothing Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: Timed out waiting for SPA"
+        Exit Function
+    End If
+
+    stage = "3-VerifyAutoInjectedBridge"
+    Dim isAccessFlag As String
+    isAccessFlag = p.EvalSync("window.vba && window.vba.isAccess === true")
+    If isAccessFlag <> "true" Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: window.vba.isAccess=" & isAccessFlag
+        Exit Function
+    End If
+
+    stage = "4-VerifySyncAutoParse"
+    Dim syncHost As String
+    syncHost = p.EvalSync("window.vba.sync.GetHostInfoJson().host")
+    If InStr(1, syncHost, "Microsoft Access", vbTextCompare) = 0 Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: sync auto-parse host=" & syncHost
+        Exit Function
+    End If
+
+    stage = "5-VerifySyncRaw"
+    Dim rawType As String
+    rawType = p.EvalSync("typeof window.vba.sync.raw.GetHostInfoJson()")
+    If rawType <> """string""" Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: sync.raw type=" & rawType
+        Exit Function
+    End If
+
+    stage = "6-VerifyAutoThrowError"
+    Dim errCheck As String
+    errCheck = p.EvalSync("(function(){ try { window.vba.sync.AddTask('', '', ''); return 'no-throw'; } catch (e) { return e.name + ':' + e.message; } })()")
+    If InStr(1, errCheck, "VbaBridgeError", vbTextCompare) = 0 Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: expected VbaBridgeError, got " & errCheck
+        Exit Function
+    End If
+
+    stage = "7-VerifyVbaPost"
+    p.View_ExecuteScript "window.vba.post({ type: 'verify5', ok: true });"
+    Dim t0 As Single
+    t0 = Timer
+    Do While InStr(1, frm.LastWebMessage, "verify5", vbTextCompare) = 0 And (Timer - t0 < 5)
+        DoEvents
+    Loop
+    If InStr(1, frm.LastWebMessage, "verify5", vbTextCompare) = 0 Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: vba.post did not arrive (LastWebMessage=" & frm.LastWebMessage & ")"
+        Exit Function
+    End If
+
+    stage = "8-VerifyCdp"
+    Dim cdpJson As String
+    cdpJson = p.CallCdpSync("Browser.getVersion", "{}")
+    If Not p.LastCdpOk Or InStr(1, cdpJson, "product", vbTextCompare) = 0 Then
+        VerifyStep5_JsBridgeAndCdp = "FAIL: CallCdpSync failed ok=" & p.LastCdpOk & " err=" & p.LastCdpError & " json=" & cdpJson
+        Exit Function
+    End If
+
+    Dim cdpProduct As String
+    Wv2Json.JsonPickStr cdpJson, "product", cdpProduct
+
+    VerifyStep5_JsBridgeAndCdp = "PASS | Bridge=window.vba | SyncHost=" & syncHost & _
+                                 " | ErrThrow=" & errCheck & " | CDP.Browser=" & cdpProduct
+    Exit Function
+
+ErrHandler:
+    VerifyStep5_JsBridgeAndCdp = "ERROR " & Err.Number & " at [" & stage & "]: " & Err.Description
+End Function
