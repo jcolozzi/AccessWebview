@@ -383,6 +383,8 @@ Hosting WebView2 reliably in Access requires solving **two distinct Access windo
 | | `View_CallDevToolsProtocolMethod(method, [paramsJson="{}"])` / `CallCdpSync(method, [paramsJson], [timeoutSec])` | Invokes any Chrome DevTools Protocol (CDP) command directly (`ICoreWebView2` vtable 36), returning the raw CDP JSON response (`LastCdpOk` / `LastCdpError`). |
 | **Settings & DevTools** | `Settings_PutAreDevToolsEnabled(v As Boolean) As Long` | Enables or disables F12 / programmatic DevTools. |
 | | `View_OpenDevToolsWindow() As Long` | Opens the Chromium DevTools inspector window (`ICoreWebView2` vtable 51). |
+| | `View_CallDevToolsProtocolMethod(method, [paramsJson])` / `CallCdpSync(...)` | Invokes any Chrome DevTools Protocol (CDP) method (`ICoreWebView2` vtable 36); `LastCdpOk` / `LastCdpError` report status. |
+| | `View_AddScriptToExecuteOnDocumentCreated(js)` / `AddScriptSync(js)` / `View_InstallJsBridge([name])` | Registers document-created init scripts (`ICoreWebView2` vtable 27/28); `View_InstallJsBridge` auto-injects `window.<name>` (default `window.vba`). |
 | | `Settings_PutAreDefaultContextMenusEnabled(v As Boolean) As Long` | Enables or suppresses the right-click browser context menu (set `False` for locked-down production Access apps). |
 | | `Settings_PutIsScriptEnabled(v As Boolean) As Long` | Enables or disables JavaScript execution on subsequent navigations. |
 | **Events** | `View_AddNavigationStarting` / `View_AddNavigationCompleted` | Subscribes to navigation lifecycle (`IsPageLoaded` tracks completion). |
@@ -631,7 +633,7 @@ Wv2Log.LogStop
 
 ### Running the Automated Verification Suite
 
-Open `AccessWebview.accdb`, press **Ctrl+G**, and run the four verification stages in `modWv2AccessHost`:
+Open `AccessWebview.accdb`, press **Ctrl+G**, and run the five verification stages in `modWv2AccessHost`:
 
 ```vba
 ? VerifyStep1_MockThunks()
